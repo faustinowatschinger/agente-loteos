@@ -1,184 +1,181 @@
-# Agente de WhatsApp para consultas de loteos
+# WhatsApp agent for land-lot inquiries
 
+A production system for a company that sells land lots: an AI agent answers every WhatsApp inquiry that comes in
+from the ads, replies with the lot development's real data, qualifies the lead and hands the sales team a lead card
+with a temperature and a summary. A web dashboard shows the conversations, the lead cards, the follow-up of every
+handed-off lead and the ad numbers.
 
-Sistema en producción para una empresa que comercializa loteos: un agente
-de IA atiende por WhatsApp cada consulta que llega desde los anuncios, responde con los datos
-reales del loteo, califica al interesado y le pasa al equipo comercial una ficha con temperatura
-y resumen. Un panel web muestra las conversaciones, las fichas, el seguimiento de cada consulta
-derivada y los números de la pauta.
+Live since September 2026, serving three lot developments.
 
-> Este repositorio es una vitrina: el código pertenece al proyecto y no se publica. Acá están el
-> problema, la arquitectura y las decisiones técnicas.
+> This repository is a showcase: the code belongs to the project and is not published. Here are the problem, the
+> architecture and the technical decisions.
 
-## El problema
+## The problem
 
-La empresa pauta en Meta y recibe muchas consultas por WhatsApp. La mayoría pregunta precio o
-ubicación y no vuelve; unas pocas están listas para visitar el loteo. Con un equipo chico, el
-cuello de botella no era contestar sino **saber a quién llamar primero**. Ya tenían una respuesta
-semiautomática, y el reclamo era concreto: la consulta se enfriaba porque el bot interrogaba
-antes de dar información.
+The company advertises on Meta and gets a lot of WhatsApp inquiries. Most ask for the price or the location and
+never come back; a few are ready to visit the lots. With a small team, the bottleneck wasn't answering but
+**knowing who to call first**. They already had a semi-automatic reply, and the complaint was specific: leads went
+cold because the bot asked questions before giving any information.
 
-De ahí salen las dos reglas que ordenan el sistema:
+That gives the two rules the system is built on:
 
-1. **Primero se responde, después se pregunta.** La calificación va intercalada en la charla,
-   nunca como formulario de entrada.
-2. **El agente no inventa datos de negocio.** Precio, medidas, financiación y plazos salen de un
-   archivo de datos comerciales versionado, no del modelo.
+1. **Answer first, ask later.** Qualification is woven into the conversation, never an entry form.
+2. **The agent doesn't make up business data.** Price, lot sizes, financing and timelines come from a versioned
+   commercial data file, not from the model.
 
-## Qué hace
+## What it does
 
-**Presentación.** La primera consulta recibe la secuencia que definió la empresa: saludo, video
-del loteo, texto descriptivo, placas, invitación, pregunta abierta y ubicación en el mapa. La
-secuencia tiene lock y buzón en Redis: si el interesado escribe en el medio, el mensaje se aparca
-y el agente lo responde al terminar, sin duplicar la presentación.
+**Presentation.** The first inquiry gets the sequence the company defined: greeting, video of the development,
+description, image cards, invitation, open question and map location. The sequence uses a lock and a mailbox in
+Redis: if the lead writes in the middle, the message is parked and answered when the sequence ends, without
+repeating the presentation. Each file waits for delivery, and media that Meta rejects is sent again.
 
-**Conversación.** Un agente sobre `gpt-5-mini` con un prompt propio y tools:
+**Conversation.** An agent on an OpenAI model with its own prompt and tools:
 
-- `enviar_material`: reenvía el video o una placa cuando lo piden.
-- `pasar_al_equipo`: deja la ficha del interesado como nota privada en Chatwoot, etiqueta la
-  conversación (`caliente` / `tibio` / `frio`, loteo y zona), guarda los datos de calificación en
-  Postgres y avisa al asesor que corresponde.
+- `enviar_material`: resends the video or an image card when asked.
+- `pasar_al_equipo`: leaves the lead card as a private note in Chatwoot, labels the conversation (`caliente` /
+  `tibio` / `frio`), saves the qualification data in Postgres and alerts the right advisor when the lead is warm or
+  hot. Cold leads get a card and a label but no alert.
 
-Deriva en el acto cuando hay interés comercial real (quiere visitar, reservar, que lo llamen, o
-pregunta formas de pago, anticipo o escritura) y al cerrar cada conversación. No agenda visitas: el
-día y la hora los coordina una persona, con lo que el interesado dijo anotado en la ficha.
+It hands off right away when there is real buying interest (wants to visit, reserve, get a call, or asks about
+payment options, down payment or deed) and at the end of every conversation. It doesn't book visits: a person
+sets the day and time, with what the lead said written on the card.
 
-**Varios loteos.** Detecta de qué loteo viene cada consulta (el `referral` del anuncio de Meta y lo
-que escribe la persona; si nombra otro, gana el texto) y contesta con los datos de ese loteo. Los
-loteos se cargan en un archivo y se prenden o apagan sin tocar el motor.
+**Several developments.** It detects which development each inquiry is about (the `referral` from the Meta ad and
+what the person writes; if they name another one, the text wins) and answers with that development's data. The
+agent can be switched on or off per development from the dashboard.
 
-**Mensajes reales, no de laboratorio.**
+**Real messages, not lab ones.**
 
-- Buffer de 90 segundos: una ráfaga de mensajes produce una sola respuesta, leída en orden
-  cronológico.
-- Audios transcriptos e imágenes descriptas antes de llegar al agente, rotulados como automáticos.
-- Respuestas partidas en burbujas cortas con un divisor determinista: no corta oraciones, no deja
-  fragmentos sueltos y protege los enlaces.
-- Filtro de respuestas automáticas de otras empresas y de mensajes de sistema.
-- Kill-switch por conversación: cuando una persona toma el chat, el agente se calla.
-- Puede no responder: un acuse después de una despedida queda en silencio.
+- 90-second buffer: a burst of messages gets one reply, read in chronological order.
+- Voice notes transcribed and images described before they reach the agent, labeled as automatic.
+- Replies split into short bubbles by a deterministic splitter: it doesn't cut sentences, leave loose fragments or
+  break links.
+- Filter for other companies' auto-replies and for system messages.
+- Agent switch per conversation, per development and global, from the dashboard: when a person takes over the
+  chat, the agent goes quiet.
+- It can choose not to reply: an acknowledgment after a goodbye stays unanswered.
 
-**Después de derivar.** El asesor recibe el aviso con botones (*Lo llamo yo*, *No atiende*,
-*No sirve*). Cada toque mueve el estado de la consulta y el sistema vuelve a preguntar cómo quedó:
-contacto, visita, reserva, cierre. Si el interesado escribe de nuevo mientras su consulta está
-abierta, el agente no vuelve a empezar la charla: suma lo nuevo a la ficha y responde según el estado del
-seguimiento.
+**After the hand-off.** The advisor gets the alert with buttons (*Agendó*, *No contestó*, *Lo está pensando*,
+*No sirve*), and seven days later a second message asks how it went (*Compró*, *Reservó*, *Todavía no*). Each tap
+moves the lead along the follow-up stages, from contacted to visit, reservation and sale. If the lead writes again
+while their follow-up is open, the agent doesn't restart the conversation: it adds the new information to the card
+and answers according to the follow-up state.
 
-**Rescate.** Al que recibió la presentación y no contestó se le escribe una vez dentro de la
-ventana de 24 horas de WhatsApp.
+**Rescue.** Leads who got the presentation and didn't answer get one more message about 3 hours later, inside
+WhatsApp's 24-hour window and during daytime hours. Leads who wrote and then went quiet get one too.
 
-## Arquitectura
+## Architecture
 
 ```mermaid
 flowchart LR
-    Ads["Anuncios de Meta<br/>(click a WhatsApp)"] --> WA["WhatsApp<br/>Cloud API"]
-    WA <--> CW["Chatwoot<br/>bandeja, notas, etiquetas"]
+    Ads["Meta ads<br/>(click to WhatsApp)"] --> WA["WhatsApp<br/>Cloud API"]
+    WA <--> CW["Chatwoot<br/>inbox, notes, labels"]
     CW -- webhook --> N8N
 
-    subgraph N8N["n8n: workflow principal"]
+    subgraph N8N["n8n: main workflow"]
         direction TB
-        F["Filtros<br/>sistema, bots, kill-switch"] --> B["Buffer 90 s<br/>Redis"]
-        B --> P{"¿Primera<br/>consulta?"}
-        P -- sí --> SEQ["Secuencia de presentación<br/>video, placas, mapa"]
-        P -- no --> AG["Agente<br/>gpt-5-mini + tools"]
-        AG --> DIV["Divisor de burbujas<br/>determinista"]
+        F["Filters<br/>system, bots, agent switch"] --> B["90 s buffer<br/>Redis"]
+        B --> P{"First<br/>inquiry?"}
+        P -- yes --> SEQ["Presentation sequence<br/>video, image cards, map"]
+        P -- no --> AG["Agent<br/>OpenAI + tools"]
+        AG --> DIV["Bubble splitter<br/>deterministic"]
     end
 
-    B -- "audio / imagen" --> OAI["OpenAI<br/>transcripción y visión"]
+    B -- "audio / image" --> OAI["OpenAI<br/>transcription and vision"]
     AG --> T1["Tool: enviar_material"]
     AG --> T2["Tool: pasar_al_equipo"]
     SEQ --> CW
     DIV --> CW
     T1 --> CW
-    T2 -- "nota privada + etiquetas" --> CW
-    T2 --> PG[("Postgres<br/>fichas y seguimiento")]
-    T2 --> AV["Aviso al asesor<br/>plantilla con botones"]
+    T2 -- "private note + labels" --> CW
+    T2 --> PG[("Postgres<br/>lead cards and follow-up")]
+    T2 --> AV["Advisor alert<br/>template with buttons"]
     AV --> CW
-    CRON["Seguimiento programado<br/>recordatorios y retomas"] --> PG
+    CRON["Scheduled follow-up<br/>reminders and check-ins"] --> PG
     CRON --> CW
-    FU["Rescate<br/>a las 3 h"] --> CW
+    FU["Rescue<br/>~3 h"] --> CW
 
-    PG --> DASH["Panel web<br/>Next.js"]
+    PG --> DASH["Web dashboard<br/>Next.js"]
     CW --> DASH
-    MKT["Meta Marketing API<br/>solo lectura"] --> DASH
-    DASH -- "API de métricas<br/>sin datos personales" --> HQ["Panel central<br/>de FW Labs"]
+    MKT["Meta Marketing API<br/>read-only"] --> DASH
+    DASH -- "metrics API<br/>no personal data" --> HQ["FW Labs<br/>central dashboard"]
 ```
 
-Todo corre en un servidor dedicado del proyecto, definido en un único `docker-compose`: se rehace
-con `git clone && docker compose up`. Solo el proxy publica puertos a internet; n8n, Chatwoot y el
-panel escuchan en la red privada.
+Everything runs on a dedicated server defined in a single `docker-compose`; workflows and credentials are deployed
+with scripts. Only the reverse proxy exposes ports to the internet; n8n, Chatwoot and the dashboard are reached
+over a private VPN.
 
 ## Stack
 
-| Capa | Tecnología |
+| Layer | Technology |
 |---|---|
-| Canal | WhatsApp Cloud API (oficial de Meta), plantillas aprobadas con botones |
-| Bandeja | Chatwoot 4.16 (versión fijada: el envío de media está verificado contra ella) |
-| Orquestación | n8n 2.10: workflow principal, tools como sub-workflows, seguimiento, rescate y reset |
-| Modelo | OpenAI `gpt-5-mini`; transcripción y visión para audios e imágenes |
-| Estado | Redis (buffer, locks, dedupe de avisos) y Postgres (memoria, fichas, seguimiento) |
-| Panel | Next.js 16 + React 19, Tailwind, sesión propia; lee Chatwoot, Postgres y Meta Marketing API |
-| Infra | Docker Compose, Traefik con TLS, acceso de administración por VPN, backups diarios de las bases |
-| Generación | Los workflows se generan con Python desde una fuente versionada; nadie edita n8n a mano |
+| Channel | WhatsApp Cloud API (Meta's official API), approved templates with buttons |
+| Inbox | Chatwoot 4.16 (pinned version: media sending is verified against it) |
+| Orchestration | n8n 2.10: main workflow, tools as sub-workflows, follow-up, rescue and reset |
+| Model | OpenAI chat model; transcription and vision for voice notes and images |
+| State | Redis (buffer, locks, alert dedupe) and Postgres (memory, lead cards, follow-up) |
+| Dashboard | Next.js 16 + React 19, Tailwind, its own session; reads Chatwoot, Postgres and the Meta Marketing API |
+| Infra | Docker Compose, Traefik with TLS, admin access over VPN, daily database backups |
+| Generation | Workflows are generated with Python from a versioned source |
 
-## Decisiones que importan
+## Decisions that matter
 
-- **Workflows generados, no dibujados.** Un generador en Python arma los JSON de n8n desde el
-  prompt, los datos comerciales y las reglas. Eso permite testear el grafo antes de desplegar y
-  que un deploy sea reproducible.
-- **Tests en tres niveles.** Suite determinista de estructura y reglas (divisor, silencio,
-  muletillas, gatillos de derivación); nodos ejecutados en la misma imagen de n8n de producción
-  contra un Postgres efímero; y conversaciones simuladas contra el modelo real, donde un segundo
-  modelo actúa de interesado con personalidad propia (el que regatea, el que pregunta si es un
-  bot, el que contesta con monosílabos).
-- **Fallar en voz alta.** Si la tool de derivación no puede escribir la ficha devuelve
-  `ok: false`, y el agente no le promete al interesado que el equipo lo tiene. Cada escritura
-  tiene reintentos y su propio manejo de error, para que una falla no se lleve puestas a las
-  otras. Un monitor compara el grafo desplegado contra un contrato y revisa que las fichas se
-  sigan escribiendo.
-- **Modelo elegido por costo medido.** Se pasó de `gpt-4o` a `gpt-5-mini` después de medir tokens
-  por conversación en simulación, con la conducta validada contra los mismos escenarios.
-- **La API de métricas es pull y sin datos personales.** El panel corre en el servidor del
-  proyecto y no guarda credenciales de FW Labs: el panel central pide conteos y promedios, nunca
-  mensajes, nombres ni teléfonos.
+- **Workflows generated, not drawn.** A Python generator builds the n8n JSON from the prompt, the commercial data
+  and the rules. That lets the graph be tested before deploying and makes every deploy reproducible. The versioned
+  source is the authority: any live change is brought back into it.
+- **Tests at three levels.** A deterministic suite for structure and rules (splitter, silence, filler phrases,
+  hand-off triggers; close to 800 checks); nodes executed on the same n8n image as production against a throwaway
+  Postgres; and simulated conversations against the real model, where a second model plays the lead with 30
+  personas (the haggler, the one who asks if it's a bot, the one who answers in single words). The dashboard and
+  the monitor have their own test suites.
+- **Fail loudly.** If the hand-off tool can't write the lead card it returns `ok: false`, and the agent doesn't tell
+  the lead the team has it. Chatwoot writes have retries and every write has its own error handling, so one failure
+  doesn't take down the others. A monitor compares the deployed graph against a contract and checks that lead cards
+  keep being written.
+- **Model chosen by measured cost.** It moved from `gpt-4o` to `gpt-5-mini` after measuring tokens per conversation
+  in simulation, with behavior validated against the same scenarios.
+- **Decisions from data.** Alerts for cold leads were turned off after the follow-up data showed none of them
+  reached a visit.
+- **The metrics API is pull-only and has no personal data.** The dashboard runs on the project's server and stores
+  no FW Labs credentials: the central dashboard asks for counts and averages, never messages, names or phone numbers.
 
-## Qué cambió
+## What changed
 
-- Cada consulta recibe respuesta con la información del loteo, también de noche y en fin de
-  semana, con un tiempo de respuesta parejo.
-- El equipo deja de leer todas las conversaciones: recibe solo las derivadas, con temperatura,
-  resumen, lo que la persona preguntó y lo que quedó sin responder.
-- Lo que pasa después del aviso queda registrado: el seguimiento por botones convierte un WhatsApp
-  suelto en un embudo que se puede medir.
-- Sumar un loteo nuevo es cargar su ficha y su material, no reconstruir el agente.
+- Every inquiry gets an answer with the development's information, at night and on weekends too, with a steady
+  response time.
+- The team no longer reads every conversation: it gets only the handed-off ones, with temperature, summary, what
+  the lead asked and what was left unanswered.
+- What happens after the alert is recorded: button-based follow-up turns a loose WhatsApp chat into a funnel that
+  can be measured.
+- Adding a new development means loading its data, its material and its text, then regenerating, not rebuilding
+  the agent.
 
+## My role
 
-## Mi rol
-
-Diseño, construcción y operación completa, solo: relevamiento con la empresa, prompt y reglas del
-agente, generador de workflows, panel, infraestructura del servidor, deploys y monitoreo. Cada
-ajuste sale de leer conversaciones reales y se prueba en simulación antes de llegar a producción.
+Design, build and operation end to end: discovery with the company, the agent's prompt and rules, the workflow
+generator, the dashboard, the server infrastructure, deploys and monitoring. Every change comes from reading real
+conversations and is tested in simulation before it reaches production.
 
 Faustino Watschinger · [FW Labs](https://fwlabsllc.com)
 
-## Capturas
+## Screenshots
 
-Panel corriendo en local contra una bandeja simulada y un Postgres efímero: los contactos, los
-números y los loteos son de prueba, y la marca está neutralizada.
+Dashboard running locally against a simulated inbox and a throwaway Postgres: contacts, numbers and developments
+are test data, and the branding is neutralized.
 
-**Conversaciones**: cada consulta con temperatura, loteo y zona, y el interruptor del agente.
+**Conversations**: every inquiry with temperature, development and area, and the agent switch.
 
-![Conversaciones](assets/panel-conversaciones.png)
+![Conversations](assets/panel-conversaciones.png)
 
-**Seguimiento**: el embudo de las consultas derivadas, alimentado por los botones del asesor.
+**Follow-up**: the funnel of handed-off leads, fed by the advisors' buttons.
 
-![Seguimiento](assets/panel-seguimiento.png)
+![Follow-up](assets/panel-seguimiento.png)
 
-**Números**: consultas, temperatura y reparto por loteo en el período elegido.
+**Numbers**: inquiries, temperature and split by development for the chosen period.
 
-![Números](assets/panel-numeros.png)
+![Numbers](assets/panel-numeros.png)
 
-**Derivaciones**: quién recibe los avisos de cada loteo.
+**Hand-offs**: who receives the alerts for each development (now part of the Settings tab).
 
-![Derivaciones](assets/panel-derivaciones.png)
-
+![Hand-offs](assets/panel-derivaciones.png)
